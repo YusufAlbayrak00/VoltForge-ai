@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Takla Atan Hamam Böceği</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #040711;
+    overflow: hidden;
+    user-select: none;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+  }
+  #ui {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    display: flex;
+    gap: 10px;
+    z-index: 10;
+  }
+  .btn {
+    background: rgba(13, 31, 64, 0.85);
+    color: #7cc4ff;
+    border: 1px solid rgba(77, 166, 255, 0.45);
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 0 15px rgba(0, 140, 255, 0.25);
+    backdrop-filter: blur(6px);
+    transition: transform 0.15s, background 0.2s;
+  }
+  .btn:hover {
+    background: rgba(22, 52, 102, 0.95);
+    transform: scale(1.04);
+  }
+  #hint {
+    position: fixed;
+    bottom: 14px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 13px;
+    color: #6ea8d8;
+    opacity: 0.8;
+    pointer-events: none;
+    text-shadow: 0 0 8px rgba(0, 132, 255, 0.5);
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <button id="soundBtn" class="btn">🔊 Sesi Açmak İçin Ekrana Tıkla</button>
+</div>
+<canvas id="c"></canvas>
+<div id="hint">Ekrana tıkla: Sesli takla at ("LÜLÜLÜLÜ" ➔ "SEFER DELİ!")</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const soundBtn = document.getElementById('soundBtn');
+let W, H, dpr;
+
+// Stars / particles for black-blue background
+const stars = Array.from({ length: 75 }, () => ({
+  x: Math.random(),
+  y: Math.random() * 0.75,
+  r: Math.random() * 1.8 + 0.5,
+  phase: Math.random() * Math.PI * 2,
+  speed: Math.random() * 2 + 1
+}));
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = canvas.clientWidth;
+  H = canvas.clientHeight;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+const easeInOut = t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+// Timeline (seconds) - Longer air time so 5 melodic "LÜ" notes with pauses fit nicely
+const T_CROUCH = 0.35;
+const T_AIR    = 2.00;
+const T_LAND   = 0.22;
+const T_SHOUT  = 1.25;
+const T_IDLE   = 0.55;
+const T_TOTAL  = T_CROUCH + T_AIR + T_LAND + T_SHOUT + T_IDLE;
+
+// 5-note catchy melody for "Lü - (bekle) - Lü - (bekle) - Lü - (bekle) - Lü - (bekle) - Lü!"
+const LULU_MELODY = [
+  { freq: 587.33, pitch: 1.00, dur: 0.21, label: 'LÜ'  }, // D5
+  { freq: 739.99, pitch: 1.28, dur: 0.21, label: 'LÜ'  }, // F#5
+  { freq: 880.00, pitch: 1.55, dur: 0.21, label: 'LÜ'  }, // A5
+  { freq: 783.99, pitch: 1.38, dur: 0.21, label: 'LÜ'  }, // G5
+  { freq: 987.77, pitch: 1.78, dur: 0.28, label: 'LÜ!' }  // B5
+];
+const LULU_STEP_SEC = 0.38; // 0.21s singing + 0.17s pause between each "Lü"
+
+let startTime = performance.now();
+let lastCycle = -1;
+let lastLuluStep = -1;
+let didSeferInCycle = false;
+
+// Floating musical notes spawned on each "Lü"
+const floatingNotes = [];
+
+// Audio & Speech setup
+let audioCtx = null;
+let soundEnabled = false;
+let trVoice = null;
+
+function loadVoices() {
+  if (!('speechSynthesis' in window)) return;
+  const voices = window.speechSynthesis.getVoices();
+  trVoice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('tr')) || null;
+}
+if ('speechSynthesis' in window) {
+  loadVoices();
+  window.speechSynthesis.onvoiceschanged = loadVoices;
+}
+
+function unlockAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audioCtx = new AC();
+  }
+  if (audioCtx && audioCtx.state === 'suspended') {
+    audioCtx.resume();
+  }
+  soundEnabled = true;
+  soundBtn.textContent = '🔊 Ses Açık';
+}
+
+function speakText(text, pitch = 1.2, rate = 1.15) {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'tr-TR';
+    if (trVoice) u.voice = trVoice;
+    u.pitch = pitch;
+    u.rate = rate;
+    u.volume = 1;
+    window.speechSynthesis.speak(u);
+  } catch (e) {}
+}
+
+// Sing a single "LÜ" note with a vowel formant synth + pitched Turkish TTS syllable
+function playSingleLuNote(stepIndex, x, y) {
+  const note = LULU_MELODY[stepIndex];
+  if (!note) return;
+
+  // Spawn a floating music note visual
+  floatingNotes.push({
+    x: x + (Math.random() - 0.5) * 40,
+    y: y - 35,
+    vx: (stepIndex - 2) * 18,
+    vy: -55 - Math.random() * 25,
+    symbol: stepIndex % 2 === 0 ? '♪' : '♫',
+    born: performance.now()
+  });
+
+  // Short crisp TTS "lü" at this note's pitch, leaving a pause before the next step
+  speakText('lü', note.pitch, 1.35);
+
+  if (!audioCtx || !soundEnabled) return;
+  const now = audioCtx.currentTime;
+  const dur = note.dur;
+
+  // Carrier oscillator with quick "L" pitch scoop into the target melody note
+  const osc = audioCtx.createOscillator();
+  const subOsc = audioCtx.createOscillator();
+  osc.type = 'sawtooth';
+  subOsc.type = 'triangle';
+
+  osc.frequency.setValueAtTime(note.freq * 0.88, now);
+  osc.frequency.exponentialRampToValueAtTime(note.freq, now + 0.035);
+
+  subOsc.frequency.setValueAtTime(note.freq * 0.44, now);
+  subOsc.frequency.exponentialRampToValueAtTime(note.freq * 0.5, now + 0.035);
+
+  // Gentle singing vibrato
+  const vib = audioCtx.createOscillator();
+  const vibGain = audioCtx.createGain();
+  vib.frequency.setValueAtTime(6.5, now);
+  vibGain.gain.setValueAtTime(6, now);
+  vib.connect(vibGain);
+  vibGain.connect(osc.frequency);
+
+  // Formant filters for Turkish "Ü" vowel (F1 ~ 300Hz, F2 ~ 1700Hz)
+  const f1 = audioCtx.createBiquadFilter();
+  f1.type = 'bandpass';
+  f1.frequency.setValueAtTime(310, now);
+  f1.Q.setValueAtTime(4.5, now);
+
+  const f2 = audioCtx.createBiquadFilter();
+  f2.type = 'bandpass';
+  f2.frequency.setValueAtTime(1400, now); // "L" tongue transition
+  f2.frequency.exponentialRampToValueAtTime(1750, now + 0.04); // "Ü" vowel resonance
+  f2.Q.setValueAtTime(6.0, now);
+
+  const env = audioCtx.createGain();
+  env.gain.setValueAtTime(0.001, now);
+  env.gain.linearRampToValueAtTime(0.22, now + 0.025);
+  env.gain.setValueAtTime(0.20, now + dur - 0.045);
+  env.gain.exponentialRampToValueAtTime(0.0008, now + dur); // clean silence during pause
+
+  osc.connect(f1);
+  osc.connect(f2);
+  subOsc.connect(f1);
+  f1.connect(env);
+  f2.connect(env);
+  env.connect(audioCtx.destination);
+
+  osc.start(now);
+  subOsc.start(now);
+  vib.start(now);
+  osc.stop(now + dur);
+  subOsc.stop(now + dur);
+  vib.stop(now + dur);
+}
+
+// Impact + "SEFER DELİ!" shout
+function playSeferDeliSound() {
+  speakText('Sefer deli!', 1.15, 1.1);
+  if (!audioCtx || !soundEnabled) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(220, now);
+  osc.frequency.exponentialRampToValueAtTime(110, now + 0.22);
+
+  gain.gain.setValueAtTime(0.16, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start(now);
+  osc.stop(now + 0.25);
+}
+
+function triggerFlipNow() {
+  unlockAudio();
+  startTime = performance.now();
+  lastCycle = -1;
+  lastLuluStep = -1;
+}
+
+canvas.addEventListener('pointerdown', triggerFlipNow);
+soundBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  triggerFlipNow();
+});
+
+function drawBackground(groundY, nowSec) {
+  // Deep black-blue night sky gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, groundY);
+  skyGrad.addColorStop(0, '#02040a');
+  skyGrad.addColorStop(0.55, '#071226');
+  skyGrad.addColorStop(1, '#0d2247');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, W, groundY);
+
+  // Subtle blue ambient radial glow behind the cockroach stage
+  const glow = ctx.createRadialGradient(W * 0.5, groundY * 0.75, 20, W * 0.5, groundY * 0.75, Math.max(W, H) * 0.45);
+  glow.addColorStop(0, 'rgba(20, 95, 210, 0.22)');
+  glow.addColorStop(1, 'rgba(4, 10, 24, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, groundY);
+
+  // Twinkling blue/white stars
+  for (const s of stars) {
+    const alpha = 0.35 + 0.55 * Math.sin(nowSec * s.speed + s.phase);
+    ctx.fillStyle = `rgba(140, 205, 255, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(s.x * W, s.y * groundY, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Dark blue-black ground
+  const floorGrad = ctx.createLinearGradient(0, groundY, 0, H);
+  floorGrad.addColorStop(0, '#0a1936');
+  floorGrad.addColorStop(0.25, '#061024');
+  floorGrad.addColorStop(1, '#02050d');
+  ctx.fillStyle = floorGrad;
+  ctx.fillRect(0, groundY, W, H - groundY);
+
+  // Glowing neon-blue horizon line
+  ctx.save();
+  ctx.shadowColor = '#1e88ff';
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = '#2979ff';
+  ctx.fillRect(0, groundY, W, 3);
+  ctx.restore();
+
+  // Perspective grid lines on the dark-blue floor
+  ctx.strokeStyle = 'rgba(41, 121, 255, 0.14)';
+  ctx.lineWidth = 1;
+  const horizonX = W / 2;
+  for (let i = -8; i <= 8; i++) {
+    ctx.beginPath();
+    ctx.moveTo(horizonX + i * 45, groundY + 3);
+    ctx.lineTo(horizonX + i * 190, H);
+    ctx.stroke();
+  }
+  for (let yOff = 18; yOff < H - groundY; yOff *= 1.45) {
+    ctx.beginPath();
+    ctx.moveTo(0, groundY + yOff);
+    ctx.lineTo(W, groundY + yOff);
+    ctx.stroke();
+  }
+}
+
+function drawCockroach(legPhase, shoutVibe = 0) {
+  // Cockroach facing right, centered at (0,0)
+  // Spiny cockroach legs (3 pairs)
+  ctx.strokeStyle = '#3b1e0e';
+  ctx.lineWidth = 3.6;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const legAnchors = [
+    { x: -24, spread: -18, len1: 24, len2: 26 },
+    { x: -2,  spread: -4,  len1: 22, len2: 24 },
+    { x: 18,  spread: 14,  len1: 18, len2: 20 }
+  ];
+
+  for (let i = 0; i < 3; i++) {
+    const L = legAnchors[i];
+    const w = Math.sin(legPhase * 2.4 + i * 1.7) * 9;
+
+    // Bottom legs
+    const kx1 = L.x + L.spread * 0.5 + w * 0.4;
+    const ky1 = 14 + L.len1;
+    const fx1 = kx1 + L.spread + w;
+    const fy1 = ky1 + L.len2 * 0.55;
+    ctx.beginPath();
+    ctx.moveTo(L.x, 14);
+    ctx.lineTo(kx1, ky1);
+    ctx.lineTo(fx1, fy1);
+    ctx.stroke();
+
+    // Top legs
+    const kx2 = L.x + L.spread * 0.5 - w * 0.4;
+    const ky2 = -14 - L.len1;
+    const fx2 = kx2 + L.spread - w;
+    const fy2 = ky2 - L.len2 * 0.55;
+    ctx.beginPath();
+    ctx.moveTo(L.x, -14);
+    ctx.lineTo(kx2, ky2);
+    ctx.lineTo(fx2, fy2);
+    ctx.stroke();
+  }
+
+  // Cerci (two little tail feelers at the back)
+  ctx.strokeStyle = '#3a1d0c';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-64, -7);
+  ctx.lineTo(-78, -14);
+  ctx.moveTo(-64, 7);
+  ctx.lineTo(-78, 14);
+  ctx.stroke();
+
+  // Long whip-like cockroach antennae
+  const antWiggle = Math.sin(legPhase * 1.8) * 10 + shoutVibe * 12;
+  ctx.strokeStyle = '#4a2511';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(58, -7);
+  ctx.quadraticCurveTo(95, -36 - antWiggle, 135, -24 + antWiggle * 0.7);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(58, 7);
+  ctx.quadraticCurveTo(95, 36 + antWiggle, 135, 24 - antWiggle * 0.7);
+  ctx.stroke();
+
+  // Head (small dark brown tucked in front of pronotum)
+  ctx.fillStyle = '#261207';
+  ctx.beginPath();
+  ctx.ellipse(54, 0, 16, 15, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bulging compound eyes
+  ctx.fillStyle = '#e8f4ff';
+  ctx.beginPath();
+  ctx.arc(61, -7, 4.2, 0, Math.PI * 2);
+  ctx.arc(61, 7, 4.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#090909';
+  ctx.beginPath();
+  ctx.arc(62.5, -7, 2.2, 0, Math.PI * 2);
+  ctx.arc(62.5, 7, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Abdomen / folded wings (elongated shiny chestnut-brown oval)
+  const bodyGrad = ctx.createRadialGradient(-10, -10, 8, -12, 0, 62);
+  bodyGrad.addColorStop(0, '#8c4920');
+  bodyGrad.addColorStop(0.55, '#5c2c10');
+  bodyGrad.addColorStop(1, '#331607');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.ellipse(-14, 0, 54, 28, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#240f04';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  // Abdominal segments & wing seam lines
+  ctx.strokeStyle = 'rgba(30, 12, 4, 0.55)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(28, 0);
+  ctx.lineTo(-66, 0);
+  ctx.stroke();
+
+  for (let sx = -48; sx <= 10; sx += 14) {
+    ctx.beginPath();
+    ctx.arc(sx, 0, 24, -0.85, 0.85);
+    ctx.stroke();
+  }
+
+  // Pronotum (distinctive cockroach shield behind head)
+  const shieldGrad = ctx.createRadialGradient(32, -6, 4, 30, 0, 24);
+  shieldGrad.addColorStop(0, '#9e5325');
+  shieldGrad.addColorStop(1, '#47210b');
+  ctx.fillStyle = shieldGrad;
+  ctx.beginPath();
+  ctx.ellipse(30, 0, 21, 24, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#240f04';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Dark marking on pronotum
+  ctx.fillStyle = 'rgba(30, 12, 4, 0.55)';
+  ctx.beginPath();
+  ctx.ellipse(29, 0, 10, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Glossy cockroach shell highlight
+  ctx.fillStyle = 'rgba(255, 225, 195, 0.24)';
+  ctx.beginPath();
+  ctx.ellipse(-16, -13, 32, 6, -0.08, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawSpeechBubble(x, y, text, subColor, scaleFactor, jitterAmount) {
+  ctx.save();
+  const jx = (Math.random() - 0.5) * jitterAmount;
+  const jy = (Math.random() - 0.5) * jitterAmount;
+  ctx.translate(x + jx, y + jy);
+  ctx.scale(scaleFactor, scaleFactor);
+
+  ctx.font = '900 22px system-ui, -apple-system, sans-serif';
+  const metrics = ctx.measureText(text);
+  const padX = 18;
+  const bw = metrics.width + padX * 2;
+  const bh = 42;
+
+  // Glowing comic speech bubble
+  ctx.shadowColor = subColor;
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = 'rgba(7, 18, 38, 0.92)';
+  ctx.strokeStyle = subColor;
+  ctx.lineWidth = 3;
+
+  ctx.beginPath();
+  ctx.roundRect(-bw / 2, -bh / 2, bw, bh, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  // Pointer triangle
+  ctx.beginPath();
+  ctx.moveTo(-8, bh / 2);
+  ctx.lineTo(0, bh / 2 + 12);
+  ctx.lineTo(10, bh / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Text
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 0, 1);
+  ctx.restore();
+}
+
+function drawFloatingNotes(now) {
+  for (let i = floatingNotes.length - 1; i >= 0; i--) {
+    const fn = floatingNotes[i];
+    const age = (now - fn.born) / 1000;
+    if (age > 0.75) {
+      floatingNotes.splice(i, 1);
+      continue;
+    }
+    const alpha = 1 - age / 0.75;
+    const nx = fn.x + fn.vx * age;
+    const ny = fn.y + fn.vy * age;
+    ctx.save();
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillStyle = `rgba(80, 210, 255, ${alpha})`;
+    ctx.shadowColor = '#00d8ff';
+    ctx.shadowBlur = 10;
+    ctx.fillText(fn.symbol, nx, ny);
+    ctx.restore();
+  }
+}
+
+function frame(now) {
+  const elapsed = (now - startTime) / 1000;
+  const cycleIndex = Math.floor(elapsed / T_TOTAL);
+  const t = elapsed % T_TOTAL;
+
+  if (cycleIndex !== lastCycle) {
+    lastCycle = cycleIndex;
+    lastLuluStep = -1;
+    didSeferInCycle = false;
+  }
+
+  const groundY = H * 0.74;
+  // Smaller cockroach scale ("böcek daha küçük görünsün")
+  const scale = clamp(Math.min(W, H) / 1050, 0.28, 0.68);
+  const jumpH = 195 * scale * 1.45;
+  const hopDist = Math.min(W * 0.14, 170);
+
+  drawBackground(groundY, now / 1000);
+
+  let x = W / 2;
+  let lift = 0;
+  let rot = 0;
+  let sx = 1;
+  let sy = 1;
+  let legPhase = 0;
+  let shoutVibe = 0;
+  const baseY = groundY - 34 * scale;
+
+  if (t < T_CROUCH) {
+    // 1. Crouch anticipation
+    const p = easeInOut(t / T_CROUCH);
+    sy = 1 - 0.3 * p;
+    sx = 1 + 0.22 * p;
+    x -= hopDist / 2;
+    legPhase = t * 8;
+  } else if (t < T_CROUCH + T_AIR) {
+    // 2. Somersault in the air + melodic "LÜ ... LÜ ... LÜ ... LÜ ... LÜ!"
+    const airT = t - T_CROUCH;
+    const p = airT / T_AIR;
+    lift = Math.sin(p * Math.PI) * jumpH;
+    rot = easeInOut(p) * Math.PI * 4;
+    const stretch = Math.sin(p * Math.PI);
+    sx = 1 + 0.08 * stretch;
+    sy = 1 - 0.05 * stretch;
+    x += -hopDist / 2 + hopDist * p;
+    legPhase = t * 36;
+
+    const currentBodyY = baseY - lift;
+    const stepIndex = Math.floor(airT / LULU_STEP_SEC);
+    if (stepIndex >= 0 && stepIndex < LULU_MELODY.length && stepIndex !== lastLuluStep) {
+      lastLuluStep = stepIndex;
+      playSingleLuNote(stepIndex, x, currentBodyY);
+    }
+  } else if (t < T_CROUCH + T_AIR + T_LAND) {
+    // 3. Landing impact squash
+    const p = (t - T_CROUCH - T_AIR) / T_LAND;
+    const k = Math.sin(p * Math.PI) * (1 - p);
+    sy = 1 - 0.35 * k * 1.5;
+    sx = 1 + 0.28 * k * 1.5;
+    x += hopDist / 2;
+  } else if (t < T_CROUCH + T_AIR + T_LAND + T_SHOUT) {
+    // 4. Right after landing: shouts "SEFER DELİ!"
+    if (!didSeferInCycle) {
+      didSeferInCycle = true;
+      playSeferDeliSound();
+    }
+    const p = (t - T_CROUCH - T_AIR - T_LAND) / T_SHOUT;
+    x += hopDist / 2;
+    legPhase = t * 28;
+    shoutVibe = Math.sin(p * Math.PI * 14) * (1 - p * 0.4);
+    lift = Math.abs(Math.sin(p * Math.PI * 3)) * 18 * scale * (1 - p * 0.5);
+    rot = shoutVibe * 0.08;
+  } else {
+    // 5. Brief idle before next flip
+    const p = t - T_CROUCH - T_AIR - T_LAND - T_SHOUT;
+    x += hopDist / 2 - (p / T_IDLE) * hopDist;
+    legPhase = p * 18;
+    rot = Math.sin(p * 12) * 0.03;
+  }
+
+  // Ground shadow
+  const sh = clamp(1 - lift / (jumpH * 1.5), 0.25, 1);
+  ctx.fillStyle = `rgba(0, 8, 22, ${0.55 * sh})`;
+  ctx.beginPath();
+  ctx.ellipse(x, groundY + 5, 65 * scale * sh, 11 * scale * sh, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const bodyY = baseY - lift + (1 - sy) * 32 * scale;
+
+  // Blue motion trail rings while flipping
+  if (t >= T_CROUCH && t < T_CROUCH + T_AIR) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(64, 169, 255, 0.38)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, bodyY, 76 * scale, rot - 1.8, rot);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw the cockroach
+  ctx.save();
+  ctx.translate(x, bodyY);
+  ctx.rotate(rot);
+  ctx.scale(scale * sx, scale * sy);
+  drawCockroach(legPhase, shoutVibe);
+  ctx.restore();
+
+  // Floating melody notes
+  drawFloatingNotes(now);
+
+  // 1) During flip: build up "LÜ ... LÜ ... LÜ ... LÜ ... LÜ!" beat by beat with pauses
+  if (t >= T_CROUCH && t < T_CROUCH + T_AIR) {
+    const airT = t - T_CROUCH;
+    const stepIndex = clamp(Math.floor(airT / LULU_STEP_SEC), 0, LULU_MELODY.length - 1);
+    const stepLocalT = airT - stepIndex * LULU_STEP_SEC;
+    const activeNote = LULU_MELODY[stepIndex];
+    const isSingingNow = stepLocalT <= activeNote.dur;
+
+    // Show syllables sung so far with dots indicating the pause
+    const sungSyllables = LULU_MELODY.slice(0, stepIndex + 1).map(n => n.label).join(' · ');
+    const displayStr = `♪ ${sungSyllables} ♫`;
+    const popScale = isSingingNow
+      ? 1.08 + 0.08 * Math.sin((stepLocalT / activeNote.dur) * Math.PI)
+      : 0.94; // relaxes during the pause between each "Lü"
+
+    drawSpeechBubble(
+      x,
+      bodyY - 70 * scale - 28,
+      displayStr,
+      isSingingNow ? '#38b6ff' : '#1b5e9e',
+      popScale,
+      isSingingNow ? 3.5 : 0.5
+    );
+  }
+
+  // 2) Right after landing: "SEFER DELİ!"
+  if (t >= T_CROUCH + T_AIR + T_LAND && t < T_CROUCH + T_AIR + T_LAND + T_SHOUT) {
+    const p = (t - T_CROUCH - T_AIR - T_LAND) / T_SHOUT;
+    const pop = p < 0.15 ? 0.6 + (p / 0.15) * 0.55 : 1.08 + 0.08 * Math.sin(p * Math.PI * 10);
+    drawSpeechBubble(
+      x,
+      bodyY - 70 * scale - 32,
+      'SEFER DELİ!!',
+      '#00e5ff',
+      pop,
+      6
+    );
+  }
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

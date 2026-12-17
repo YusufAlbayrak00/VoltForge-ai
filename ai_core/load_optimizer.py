@@ -230,6 +230,7 @@ class LoadOptimizer:
                 "active_shifts": [],
                 "hourly_load_kw": [],
                 "hourly_mode": [],
+                "schedule_details": [],
             }
 
         # --- 5. Çıktı ---
@@ -243,6 +244,23 @@ class LoadOptimizer:
             "Maximum_Load" if x_max[t] else ("Medium_Load" if x_med[t] else "Light_Load")
             for t in range(24)
         ]
+        active_hours = {
+            h for s in range(n_shifts) if y_shift[s] == 1 for h in shifts[s]["hours"]
+        }
+        schedule_details = [
+            "Ağır Üretim Hattı (Maximum_Load)"
+            if x_max[t]
+            else (
+                "Orta Üretim Hattı (Medium_Load)"
+                if x_med[t]
+                else (
+                    "Zorunlu Mola / Baz Yük (Light_Load)"
+                    if t in active_hours
+                    else "Kapalı Vardiya / Baz Yük (Light_Load)"
+                )
+            )
+            for t in range(24)
+        ]
         total_cost = float(res.fun) + base_cost  # Vardiya ek maliyetleri (varsa) dahil
 
         return {
@@ -252,6 +270,7 @@ class LoadOptimizer:
             "active_shifts": [shifts[s]["name"] for s in range(n_shifts) if y_shift[s] == 1],
             "hourly_load_kw": [round(float(v), 2) for v in hourly_load],
             "hourly_mode": hourly_mode,
+            "schedule_details": schedule_details,
         }
 
     def validate_capacity(self) -> Dict[str, Any]:
@@ -381,6 +400,7 @@ class LoadOptimizer:
             return {
                 "status": optimized.get("status"),
                 "active_shifts": optimized.get("active_shifts", []),
+                "schedule_details": optimized.get("schedule_details", []),
                 "capacity_check": capacity,
                 "baseline_cost_tl": None,
                 "optimized_cost_tl": None,
@@ -405,6 +425,7 @@ class LoadOptimizer:
         return {
             "status": optimized["status"],
             "active_shifts": optimized.get("active_shifts", []),
+            "schedule_details": optimized.get("schedule_details", []),
             "capacity_check": capacity,
             "baseline_cost_tl": round(baseline_cost, 2),
             "optimized_cost_tl": round(optimized_cost, 2),
@@ -416,5 +437,6 @@ class LoadOptimizer:
             "schedule_comparison": {
                 "baseline_load_kw": baseline["baseline_load_kw"],
                 "optimized_load_kw": optimized["hourly_load_kw"],
+                "hourly_mode": optimized.get("hourly_mode", []),
             },
         }

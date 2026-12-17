@@ -353,6 +353,7 @@ class DatabaseManager:
         details_json = json.dumps(
             {
                 "schedule_comparison": report.get("schedule_comparison"),
+                "schedule_details": report.get("schedule_details"),
                 "active_shifts": report.get("active_shifts"),
                 "capacity_check": report.get("capacity_check"),
                 "status": report.get("status"),
